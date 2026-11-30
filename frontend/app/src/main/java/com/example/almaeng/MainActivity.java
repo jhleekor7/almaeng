@@ -8,6 +8,7 @@ import android.view.View;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import androidx.activity.EdgeToEdge;
 import androidx.appcompat.app.AppCompatActivity;
@@ -23,6 +24,7 @@ public class MainActivity extends AppCompatActivity {
     private int selectedDepth = 5;
     private boolean showingMap;
     private String currentTopic;
+    private int mapRequestId;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -71,6 +73,31 @@ public class MainActivity extends AppCompatActivity {
         MindMapView mindMap = findViewById(R.id.mindMapView);
         mindMap.setTypeface(gowun);
         mindMap.setConcept(currentTopic, selectedDepth);
+
+        int requestId = ++mapRequestId;
+        String requestedTopic = currentTopic;
+        MindmapApiClient.createMindmap(requestedTopic, selectedDepth,
+                new MindmapApiClient.Callback() {
+                    @Override
+                    public void onSuccess(MindmapData data) {
+                        runOnUiThread(() -> {
+                            if (showingMap && requestId == mapRequestId) {
+                                mindMap.setMindmap(data);
+                            }
+                        });
+                    }
+
+                    @Override
+                    public void onFailure(String message) {
+                        runOnUiThread(() -> {
+                            if (showingMap && requestId == mapRequestId) {
+                                Toast.makeText(MainActivity.this,
+                                        "개념지도를 불러오지 못했어요: " + message,
+                                        Toast.LENGTH_LONG).show();
+                            }
+                        });
+                    }
+                });
     }
 
     private void setupWindow(View root) {
