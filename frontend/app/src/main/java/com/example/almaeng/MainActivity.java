@@ -3,7 +3,9 @@ package com.example.almaeng;
 import android.content.Context;
 import android.graphics.Typeface;
 import android.os.Bundle;
+import android.text.Editable;
 import android.text.SpannableString;
+import android.text.TextWatcher;
 import android.view.View;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
@@ -18,11 +20,19 @@ import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 
 public class MainActivity extends AppCompatActivity {
+    private static final String SETTINGS = "almaeng_settings";
+    private static final String DEFAULT_DEPTH = "default_depth";
+
+    private enum Screen { HOME, MAP, MENU, SETTINGS }
+
     private Typeface gowun;
     private Typeface gochi;
     private int selectedDepth = 5;
-    private boolean showingMap;
+    private Screen currentScreen = Screen.HOME;
+    private Screen settingsReturnScreen = Screen.HOME;
     private String currentTopic;
+    private String draftTopic = "";
+    private int mapRequestId;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -30,11 +40,13 @@ public class MainActivity extends AppCompatActivity {
         EdgeToEdge.enable(this);
         gowun = ResourcesCompat.getFont(this, R.font.gowun_dodum);
         gochi = ResourcesCompat.getFont(this, R.font.gochi_hand);
+        selectedDepth = getSharedPreferences(SETTINGS, MODE_PRIVATE)
+                .getInt(DEFAULT_DEPTH, 5);
         showHomeScreen();
     }
 
     private void showHomeScreen() {
-        showingMap = false;
+        currentScreen = Screen.HOME;
         setContentView(R.layout.activity_main);
         setupWindow(findViewById(R.id.main));
         applyFonts();
@@ -42,13 +54,28 @@ public class MainActivity extends AppCompatActivity {
         setupDepthButtons();
 
         EditText topicInput = findViewById(R.id.topicInput);
+        topicInput.setText(draftTopic);
+        TextView emptyMessage = findViewById(R.id.homeEmptyMessage);
+        topicInput.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
+                draftTopic = s.toString();
+                if (!s.toString().trim().isEmpty()) emptyMessage.setVisibility(View.GONE);
+            }
+            @Override public void afterTextChanged(Editable s) { }
+        });
+
+        findViewById(R.id.menuButton).setOnClickListener(view -> showMenuScreen());
+        findViewById(R.id.settingsButton).setOnClickListener(view -> showSettingsScreen());
         findViewById(R.id.drawMapButton).setOnClickListener(view -> {
             String topic = topicInput.getText().toString().trim();
             if (topic.isEmpty()) {
+                emptyMessage.setVisibility(View.VISIBLE);
                 topicInput.requestFocus();
                 return;
             }
             currentTopic = topic;
+            draftTopic = topic;
             InputMethodManager keyboard = (InputMethodManager)
                     getSystemService(Context.INPUT_METHOD_SERVICE);
             if (keyboard != null) {
@@ -59,7 +86,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void showMapScreen() {
-        showingMap = true;
+        currentScreen = Screen.MAP;
         setContentView(R.layout.activity_map);
         setupWindow(findViewById(R.id.mapRoot));
 
@@ -71,6 +98,122 @@ public class MainActivity extends AppCompatActivity {
         MindMapView mindMap = findViewById(R.id.mindMapView);
         mindMap.setTypeface(gowun);
         mindMap.setConcept(currentTopic, selectedDepth);
+        showMapLoading();
+
+        int requestId = ++mapRequestId;
+        String requestedTopic = currentTopic;
+        MindmapApiClient.createMindmap(requestedTopic, selectedDepth,
+                new MindmapApiClient.Callback() {
+                    @Override
+                    public void onSuccess(MindmapData data) {
+                        runOnUiThread(() -> {
+                            if (currentScreen == Screen.MAP && requestId == mapRequestId) {
+                                if (data.nodes.isEmpty()) {
+                                    showMapEmpty();
+                                    return;
+                                }
+                                mindMap.setMindmap(data);
+                                findViewById(R.id.mapScroll).setVisibility(View.VISIBLE);
+                                findViewById(R.id.mapStatusPanel).setVisibility(View.GONE);
+                            }
+                        });
+                    }
+
+                    @Override
+                    public void onFailure(String message) {
+                        runOnUiThread(() -> {
+                            if (currentScreen == Screen.MAP && requestId == mapRequestId) {
+                                showMapError(message);
+                            }
+                        });
+                    }
+                });
+        findViewById(R.id.mapStatusAction).setOnClickListener(view -> requestMapAgain());
+    }
+
+    private void requestMapAgain() {
+        showMapScreen();
+    }
+
+    private void showMapLoading() {
+        findViewById(R.id.mapScroll).setVisibility(View.GONE);
+        findViewById(R.id.mapRetryProgress).setVisibility(View.VISIBLE);
+        findViewById(R.id.mapStatusAction).setVisibility(View.GONE);
+        TextView message = findViewById(R.id.mapStatusMessage);
+        message.setText(R.string.map_loading);
+        findViewById(R.id.mapStatusPanel).setVisibility(View.VISIBLE);
+    }
+
+    private void showMapError(String detail) {
+        findViewById(R.id.mapRetryProgress).setVisibility(View.GONE);
+        TextView message = findViewById(R.id.mapStatusMessage);
+        message.setText(detail == null || detail.trim().isEmpty()
+                ? getString(R.string.map_error) : getString(R.string.map_error_detail, detail));
+        TextView action = findViewById(R.id.mapStatusAction);
+        action.setText(R.string.map_retry);
+        action.setVisibility(View.VISIBLE);
+        findViewById(R.id.mapStatusPanel).setVisibility(View.VISIBLE);
+    }
+
+    private void showMapEmpty() {
+        findViewById(R.id.mapRetryProgress).setVisibility(View.GONE);
+        TextView message = findViewById(R.id.mapStatusMessage);
+        message.setText(R.string.map_empty);
+        TextView action = findViewById(R.id.mapStatusAction);
+        action.setText(R.string.map_new_topic);
+        action.setOnClickListener(view -> showHomeScreen());
+        action.setVisibility(View.VISIBLE);
+        findViewById(R.id.mapScroll).setVisibility(View.GONE);
+        findViewById(R.id.mapStatusPanel).setVisibility(View.VISIBLE);
+    }
+
+    private void showMenuScreen() {
+        currentScreen = Screen.MENU;
+        setContentView(R.layout.activity_menu);
+        setupWindow(findViewById(R.id.menuRoot));
+        TextView brand = findViewById(R.id.menuBrand);
+        if (gowun != null) brand.setTypeface(gowun, Typeface.BOLD);
+        TextView mark = findViewById(R.id.menuBrandMark);
+        if (gochi != null) mark.setTypeface(gochi);
+        findViewById(R.id.menuBackButton).setOnClickListener(view -> showHomeScreen());
+        findViewById(R.id.menuHomeButton).setOnClickListener(view -> showHomeScreen());
+        findViewById(R.id.menuSettingsButton).setOnClickListener(view -> showSettingsScreen());
+    }
+
+    private void showSettingsScreen() {
+        settingsReturnScreen = currentScreen;
+        currentScreen = Screen.SETTINGS;
+        setContentView(R.layout.activity_settings);
+        setupWindow(findViewById(R.id.settingsRoot));
+        TextView title = findViewById(R.id.settingsTitle);
+        if (gowun != null) title.setTypeface(gowun, Typeface.BOLD);
+        findViewById(R.id.settingsBackButton).setOnClickListener(view -> returnFromSettings());
+        setupSettingsDepthOption(R.id.settingsDepth3, 3);
+        setupSettingsDepthOption(R.id.settingsDepth5, 5);
+        setupSettingsDepthOption(R.id.settingsDepth8, 8);
+        TextView version = findViewById(R.id.settingsVersion);
+        if (gochi != null) version.setTypeface(gochi);
+        updateSettingsDepths();
+    }
+
+    private void setupSettingsDepthOption(int id, int depth) {
+        findViewById(id).setOnClickListener(view -> {
+            selectedDepth = depth;
+            getSharedPreferences(SETTINGS, MODE_PRIVATE).edit()
+                    .putInt(DEFAULT_DEPTH, depth).apply();
+            updateSettingsDepths();
+        });
+    }
+
+    private void updateSettingsDepths() {
+        updateDepthAppearance((TextView) findViewById(R.id.settingsDepth3), selectedDepth == 3);
+        updateDepthAppearance((TextView) findViewById(R.id.settingsDepth5), selectedDepth == 5);
+        updateDepthAppearance((TextView) findViewById(R.id.settingsDepth8), selectedDepth == 8);
+    }
+
+    private void returnFromSettings() {
+        if (settingsReturnScreen == Screen.MENU) showMenuScreen();
+        else showHomeScreen();
     }
 
     private void setupWindow(View root) {
@@ -135,6 +278,8 @@ public class MainActivity extends AppCompatActivity {
         updateDepthAppearance(option, depth == selectedDepth);
         option.setOnClickListener(view -> {
             selectedDepth = depth;
+            getSharedPreferences(SETTINGS, MODE_PRIVATE).edit()
+                    .putInt(DEFAULT_DEPTH, depth).apply();
             updateDepthAppearance((TextView) findViewById(R.id.depth3), depth == 3);
             updateDepthAppearance((TextView) findViewById(R.id.depth5), depth == 5);
             updateDepthAppearance((TextView) findViewById(R.id.depth8), depth == 8);
@@ -149,10 +294,16 @@ public class MainActivity extends AppCompatActivity {
 
     @Override
     public void onBackPressed() {
-        if (showingMap) {
-            showHomeScreen();
-        } else {
-            super.onBackPressed();
+        switch (currentScreen) {
+            case MAP:
+            case MENU:
+                showHomeScreen();
+                break;
+            case SETTINGS:
+                returnFromSettings();
+                break;
+            default:
+                super.onBackPressed();
         }
     }
 }
