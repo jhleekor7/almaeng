@@ -4,7 +4,7 @@ CREATE TABLE quiz_options (
     option_text VARCHAR(255) NOT NULL,
     is_correct BOOLEAN NOT NULL DEFAULT FALSE,
 
-    UNIQUE (quiz_id, option_id),
+    UNIQUE (quiz_id, option_id), 
 
     FOREIGN KEY (quiz_id)
         REFERENCES quiz_questions(quiz_id)
