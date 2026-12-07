@@ -4,7 +4,7 @@ CREATE TABLE map_edges (
     source_node_id BIGINT NOT NULL,
     target_node_id BIGINT NOT NULL,
     relationship VARCHAR(50),
-
+ 
     UNIQUE (map_id, source_node_id, target_node_id),
 
     FOREIGN KEY (map_id)
