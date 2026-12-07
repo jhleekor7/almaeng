@@ -17,4 +17,4 @@ CREATE TABLE map_nodes (
 
     CHECK (node_type IN ('CORE', 'SUB')),
     CHECK (status IN ('UNKNOWN', 'UNDERSTOOD', 'REVIEW'))
-);
+); 
