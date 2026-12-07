@@ -60,8 +60,8 @@ public final class MindmapData {
         int depth = json.optInt("depth", 0);
         String generationStatus = json.optString("generationStatus", "");
         JSONArray nodeArray = json.optJSONArray("nodes");
-        if (nodeArray == null || nodeArray.length() == 0) {
-            throw new JSONException("응답에 개념 노드가 없습니다.");
+        if (nodeArray == null) {
+            throw new JSONException("응답에 개념 노드 목록이 없습니다.");
         }
 
         List<Node> nodes = new ArrayList<>();
