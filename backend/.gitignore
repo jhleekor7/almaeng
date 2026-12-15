@@ -2,6 +2,11 @@
 .gradle/
 build/
 
+# Local demo database files
+/data/
+*.mv.db
+*.trace.db
+
 # Local configuration and secrets
 .env
 application-local.yml
