@@ -59,8 +59,10 @@ public class MainActivity extends AppCompatActivity {
     private QuizApiClient.Option selectedQuizOption;
     private QuizApiClient.AttemptResult quizAttemptResult;
     private boolean quizSubmitting;
+    private Dialog menuDialog;
     private MindmapData currentMindmapData;
     private final Map<Long, String> mapStatusOverrides = new HashMap<>();
+    private Long activeMapId;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -81,7 +83,8 @@ public class MainActivity extends AppCompatActivity {
 
         if (grantResults.length > 0
                 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-            showMapScreen();
+            if (activeMapId == null) requestNewMap();
+            else requestSavedMap(activeMapId);
         } else {
             showMapError("개념지도를 불러오려면 로컬 네트워크 접근을 허용해 주세요.");
         }
@@ -128,6 +131,19 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void showMapScreen() {
+        activeMapId = null;
+        prepareMapScreen();
+        if (ensureLocalNetworkPermission()) requestNewMap();
+    }
+
+    private void openSavedMap(long mapId, String title) {
+        currentTopic = title;
+        activeMapId = mapId;
+        prepareMapScreen();
+        if (ensureLocalNetworkPermission()) requestSavedMap(mapId);
+    }
+
+    private void prepareMapScreen() {
         currentScreen = Screen.MAP;
         setContentView(R.layout.activity_map);
         setupWindow(findViewById(R.id.mapRoot));
@@ -146,14 +162,22 @@ public class MainActivity extends AppCompatActivity {
         mindMap.setOnNodeClickListener(this::showConceptQuiz);
         showMapLoading();
 
+        findViewById(R.id.mapStatusAction).setOnClickListener(view -> requestMapAgain());
+    }
+
+    private boolean ensureLocalNetworkPermission() {
         if (Build.VERSION.SDK_INT >= 37
                 && checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK)
                 != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.ACCESS_LOCAL_NETWORK},
                     REQUEST_LOCAL_NETWORK);
-            return;
+            return false;
         }
+        return true;
+    }
 
+    private void requestNewMap() {
+        showMapLoading();
         int requestId = ++mapRequestId;
         String requestedTopic = currentTopic;
         MindmapApiClient.createMindmap(requestedTopic, selectedDepth,
@@ -161,18 +185,9 @@ public class MainActivity extends AppCompatActivity {
                     @Override
                     public void onSuccess(MindmapData data) {
                         runOnUiThread(() -> {
-                            if (currentScreen == Screen.MAP && requestId == mapRequestId) {
-                                if (data.nodes.isEmpty()) {
-                                    showMapEmpty();
-                                    return;
-                                }
-                                mindMap.setMindmap(data);
-                                currentMindmapData = data;
-                                mapStatusOverrides.clear();
-                                updateMapUnderstanding();
-                                findViewById(R.id.mapScroll).setVisibility(View.VISIBLE);
-                                findViewById(R.id.mapStatusPanel).setVisibility(View.GONE);
-                            }
+                            if (currentScreen != Screen.MAP || requestId != mapRequestId) return;
+                            if (data.mapId > 0) activeMapId = data.mapId;
+                            displayMap(data);
                         });
                     }
 
@@ -185,11 +200,42 @@ public class MainActivity extends AppCompatActivity {
                         });
                     }
                 });
-        findViewById(R.id.mapStatusAction).setOnClickListener(view -> requestMapAgain());
+    }
+
+    private void requestSavedMap(long mapId) {
+        showMapLoading();
+        int requestId = ++mapRequestId;
+        MindmapApiClient.getMindmap(mapId, new MindmapApiClient.MapCallback() {
+            @Override public void onSuccess(MindmapData data) {
+                runOnUiThread(() -> {
+                    if (currentScreen == Screen.MAP && requestId == mapRequestId) displayMap(data);
+                });
+            }
+            @Override public void onFailure(String message) {
+                runOnUiThread(() -> {
+                    if (currentScreen == Screen.MAP && requestId == mapRequestId) showMapError(message);
+                });
+            }
+        });
+    }
+
+    private void displayMap(MindmapData data) {
+        if (data.nodes.isEmpty()) {
+            showMapEmpty();
+            return;
+        }
+        MindMapView mindMap = findViewById(R.id.mindMapView);
+        mindMap.setMindmap(data);
+        currentMindmapData = data;
+        mapStatusOverrides.clear();
+        updateMapUnderstanding();
+        findViewById(R.id.mapScroll).setVisibility(View.VISIBLE);
+        findViewById(R.id.mapStatusPanel).setVisibility(View.GONE);
     }
 
     private void requestMapAgain() {
-        showMapScreen();
+        if (activeMapId == null) requestNewMap();
+        else requestSavedMap(activeMapId);
     }
 
     private void showMapLoading() {
@@ -305,9 +351,7 @@ public class MainActivity extends AppCompatActivity {
                     ProgressBar progress = content.findViewById(R.id.quizProgress);
                     TextView status = content.findViewById(R.id.quizStatus);
                     if (questions == null || questions.isEmpty()) {
-                        progress.setVisibility(View.GONE);
-                        status.setText("이 개념에 등록된 퀴즈가 없어요.");
-                        status.setVisibility(View.VISIBLE);
+                        showQuizRetry(node, dialog, content);
                         return;
                     }
                     showQuizQuestion(dialog, content, questions.get(0));
@@ -318,9 +362,22 @@ public class MainActivity extends AppCompatActivity {
             public void onFailure(String message) {
                 runOnUiThread(() -> {
                     if (!dialog.isShowing()) return;
-                    showQuizLoading(content, "퀴즈를 불러오지 못했어요.\n" + message);
+                    showQuizRetry(node, dialog, content);
                 });
             }
+        });
+    }
+
+    private void showQuizRetry(MindmapData.Node node, Dialog dialog, View content) {
+        showQuizLoading(content, "퀴즈를 준비하지 못했어요. 잠시 후 다시 시도해 주세요.");
+        TextView retry = content.findViewById(R.id.quizSubmitButton);
+        retry.setText("다시 시도하기");
+        retry.setEnabled(true);
+        retry.setAlpha(1f);
+        retry.setVisibility(View.VISIBLE);
+        retry.setOnClickListener(view -> {
+            showQuizLoading(content, "퀴즈를 불러오고 있어요.");
+            loadQuiz(node, dialog, content);
         });
     }
 
@@ -378,6 +435,7 @@ public class MainActivity extends AppCompatActivity {
         TextView result = content.findViewById(R.id.quizResult);
         result.setVisibility(View.GONE);
         TextView submit = content.findViewById(R.id.quizSubmitButton);
+        submit.setOnClickListener(view -> submitQuizAnswer(dialog, content));
         submit.setVisibility(question.options.isEmpty() ? View.GONE : View.VISIBLE);
         updateQuizOptionSelection(options);
         updateQuizSubmit(content);
@@ -510,15 +568,128 @@ public class MainActivity extends AppCompatActivity {
 
     private void showMenuScreen() {
         currentScreen = Screen.MENU;
-        setContentView(R.layout.activity_menu);
-        setupWindow(findViewById(R.id.menuRoot));
-        TextView brand = findViewById(R.id.menuBrand);
+        Dialog dialog = new Dialog(this);
+        menuDialog = dialog;
+        dialog.setContentView(R.layout.activity_menu);
+        TextView brand = dialog.findViewById(R.id.menuBrand);
         if (gowun != null) brand.setTypeface(gowun, Typeface.BOLD);
-        TextView mark = findViewById(R.id.menuBrandMark);
+        TextView mark = dialog.findViewById(R.id.menuBrandMark);
         if (gochi != null) mark.setTypeface(gochi);
-        findViewById(R.id.menuBackButton).setOnClickListener(view -> showHomeScreen());
-        findViewById(R.id.menuHomeButton).setOnClickListener(view -> showHomeScreen());
-        findViewById(R.id.menuSettingsButton).setOnClickListener(view -> showSettingsScreen());
+        dialog.findViewById(R.id.menuBackButton).setOnClickListener(view -> dialog.dismiss());
+        dialog.setOnDismissListener(ignored -> {
+            if (menuDialog == dialog) menuDialog = null;
+            if (currentScreen == Screen.MENU) currentScreen = Screen.HOME;
+        });
+        loadSavedMaps(dialog);
+
+        Window window = dialog.getWindow();
+        if (window != null) {
+            window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            WindowManager.LayoutParams params = window.getAttributes();
+            params.gravity = Gravity.START;
+            params.width = Math.min(dp(340), getResources().getDisplayMetrics().widthPixels);
+            params.height = WindowManager.LayoutParams.MATCH_PARENT;
+            params.dimAmount = 0.28f;
+            window.setAttributes(params);
+        }
+        dialog.show();
+        if (window != null) window.setLayout(
+                Math.min(dp(340), getResources().getDisplayMetrics().widthPixels),
+                WindowManager.LayoutParams.MATCH_PARENT);
+    }
+
+    private void addSavedMapRow(Dialog dialog, LinearLayout list, MindmapApiClient.SavedMap map) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setBackgroundResource(R.drawable.bg_input_card);
+
+        TextView title = new TextView(this);
+        title.setText(map.title + "   ›");
+        title.setTextColor(getColor(R.color.ink));
+        title.setTextSize(14);
+        title.setMaxLines(2);
+        title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        title.setPadding(dp(16), dp(16), dp(8), dp(16));
+        if (gowun != null) title.setTypeface(gowun, Typeface.BOLD);
+        title.setOnClickListener(view -> {
+            dialog.dismiss();
+            openSavedMap(map.mapId, map.title);
+        });
+        row.addView(title, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+
+        TextView delete = new TextView(this);
+        delete.setText("삭제");
+        delete.setTextColor(getColor(R.color.ink_soft));
+        delete.setTextSize(13);
+        delete.setGravity(Gravity.CENTER);
+        delete.setContentDescription(map.title + " 삭제");
+        delete.setOnClickListener(view -> confirmDeleteMap(dialog, map));
+        row.addView(delete, new LinearLayout.LayoutParams(dp(54), dp(48)));
+
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        params.bottomMargin = dp(8);
+        list.addView(row, params);
+    }
+
+    private void confirmDeleteMap(Dialog dialog, MindmapApiClient.SavedMap map) {
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("개념지도를 삭제할까요?")
+                .setMessage("“" + map.title + "” 지도를 삭제하면 되돌릴 수 없어요.")
+                .setNegativeButton("취소", null)
+                .setPositiveButton("삭제", (ignored, which) -> {
+                    MindmapApiClient.deleteMindmap(map.mapId, new MindmapApiClient.DeleteCallback() {
+                        @Override public void onSuccess() {
+                            runOnUiThread(() -> {
+                                if (dialog.isShowing()) loadSavedMaps(dialog);
+                            });
+                        }
+
+                        @Override public void onFailure(String detail) {
+                            runOnUiThread(() -> {
+                                if (dialog.isShowing()) {
+                                    new android.app.AlertDialog.Builder(MainActivity.this)
+                                            .setMessage("개념지도를 삭제하지 못했어요.")
+                                            .setPositiveButton("확인", null).show();
+                                }
+                            });
+                        }
+                    });
+                }).show();
+    }
+
+    private void loadSavedMaps(Dialog dialog) {
+        LinearLayout list = dialog.findViewById(R.id.savedMapsList);
+        TextView message = dialog.findViewById(R.id.savedMapsMessage);
+        list.removeAllViews();
+        message.setText("저장된 지도를 불러오는 중이에요.");
+        message.setVisibility(View.VISIBLE);
+        MindmapApiClient.getSavedMaps(new MindmapApiClient.SavedMapsCallback() {
+            @Override public void onSuccess(java.util.List<MindmapApiClient.SavedMap> maps) {
+                runOnUiThread(() -> {
+                    if (!dialog.isShowing()) return;
+                    list.removeAllViews();
+                    if (maps.isEmpty()) {
+                        message.setText("아직 만든 개념지도가 없어요. 홈에서 주제를 입력해 보세요.");
+                        return;
+                    }
+                    message.setVisibility(View.GONE);
+                    for (MindmapApiClient.SavedMap map : maps) {
+                        addSavedMapRow(dialog, list, map);
+                    }
+                });
+            }
+
+            @Override public void onFailure(String detail) {
+                runOnUiThread(() -> {
+                    if (dialog.isShowing()) {
+                        message.setText("저장 목록을 불러오지 못했어요.");
+                    }
+                });
+            }
+        });
     }
 
     private void showSettingsScreen() {

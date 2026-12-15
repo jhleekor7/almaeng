@@ -12,14 +12,16 @@ import java.util.Set;
 
 /** Parsed response from POST /api/v1/mindmaps. */
 public final class MindmapData {
+    public final long mapId;
     public final String sourceText;
     public final int depth;
     public final String generationStatus;
     public final List<Node> nodes;
     public final List<Edge> edges;
 
-    private MindmapData(String sourceText, int depth, String generationStatus,
+    private MindmapData(long mapId, String sourceText, int depth, String generationStatus,
                         List<Node> nodes, List<Edge> edges) {
+        this.mapId = mapId;
         this.sourceText = sourceText;
         this.depth = depth;
         this.generationStatus = generationStatus;
@@ -93,6 +95,7 @@ public final class MindmapData {
             }
         }
 
-        return new MindmapData(sourceText, depth, generationStatus, nodes, edges);
+        return new MindmapData(json.optLong("mapId", -1L), sourceText, depth,
+                generationStatus, nodes, edges);
     }
 }

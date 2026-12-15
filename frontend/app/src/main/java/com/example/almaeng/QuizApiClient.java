@@ -77,7 +77,7 @@ public final class QuizApiClient {
                 connection = (HttpURLConnection) url.openConnection();
                 connection.setRequestMethod("GET");
                 connection.setConnectTimeout(10000);
-                connection.setReadTimeout(30000);
+                connection.setReadTimeout(120000);
                 connection.setRequestProperty("Accept", "application/json");
 
                 int statusCode = connection.getResponseCode();
@@ -123,7 +123,7 @@ public final class QuizApiClient {
                 connection = (HttpURLConnection) url.openConnection();
                 connection.setRequestMethod("POST");
                 connection.setConnectTimeout(10000);
-                connection.setReadTimeout(30000);
+                connection.setReadTimeout(120000);
                 connection.setDoOutput(true);
                 connection.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
                 connection.setRequestProperty("Accept", "application/json");

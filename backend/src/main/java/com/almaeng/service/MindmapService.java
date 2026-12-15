@@ -4,6 +4,7 @@ import com.almaeng.client.AiClient;
 import com.almaeng.client.AiMindmapResult;
 import com.almaeng.dto.MindmapRequest;
 import com.almaeng.dto.MindmapResponse;
+import com.almaeng.dto.MindmapSummary;
 import com.almaeng.repository.MindmapRepository;
 
 import org.springframework.beans.factory.ObjectProvider;
@@ -51,6 +52,7 @@ public class MindmapService {
             }
 
             result = aiClient.generate(sourceText, request.depth());
+            result = normalizeRootTitle(sourceText, result);
         } else {
             result = createMockResult(sourceText, request.depth());
         }
@@ -70,6 +72,35 @@ public class MindmapService {
         }
 
         return mindmapRepository.findById(mapId);
+    }
+
+    public List<MindmapSummary> getMindmaps() {
+        return mindmapRepository.findAllSummaries();
+    }
+
+    public void deleteMindmap(long mapId) {
+        if (mapId <= 0) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "개념지도 ID는 양수여야 합니다.");
+        }
+        mindmapRepository.delete(mapId);
+    }
+
+    private AiMindmapResult normalizeRootTitle(String sourceText, AiMindmapResult result) {
+        if (result == null || result.nodes() == null || result.nodes().isEmpty()) return result;
+        AiMindmapResult.Node root = result.nodes().get(0);
+        if (sourceText.equals(root.conceptName())) return result;
+
+        List<AiMindmapResult.Node> nodes = new ArrayList<>(result.nodes());
+        nodes.set(0, new AiMindmapResult.Node(sourceText, root.description()));
+        List<AiMindmapResult.Edge> edges = result.edges().stream()
+                .map(edge -> new AiMindmapResult.Edge(
+                        root.conceptName().equals(edge.sourceConcept())
+                                ? sourceText : edge.sourceConcept(),
+                        root.conceptName().equals(edge.targetConcept())
+                                ? sourceText : edge.targetConcept(),
+                        edge.relationshipLabel()))
+                .toList();
+        return new AiMindmapResult(nodes, edges);
     }
 
     private void validateRootNode(String sourceText, AiMindmapResult result) {

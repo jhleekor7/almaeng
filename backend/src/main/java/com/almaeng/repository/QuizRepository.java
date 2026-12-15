@@ -1,5 +1,6 @@
 package com.almaeng.repository;
 
+import com.almaeng.client.AiClient;
 import com.almaeng.dto.QuizAttemptResponse;
 import com.almaeng.dto.QuizQuestionResponse;
 
@@ -106,6 +107,41 @@ public class QuizRepository {
                         question.options()
                 ))
                 .toList();
+    }
+
+    public record QuizNode(String concept, String description) { }
+
+    public QuizNode findQuizNode(long nodeId) {
+        List<QuizNode> nodes = jdbcTemplate.query(
+                "SELECT concept_name, description FROM map_nodes WHERE node_id = ?",
+                (rs, row) -> new QuizNode(rs.getString("concept_name"), rs.getString("description")), nodeId);
+        if (nodes.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "해당 학습 노드를 찾을 수 없습니다.");
+        return nodes.get(0);
+    }
+
+    @Transactional
+    public void saveGeneratedQuiz(long nodeId, AiClient.QuizDraft draft) {
+        List<Long> locked = jdbcTemplate.queryForList(
+                "SELECT node_id FROM map_nodes WHERE node_id = ? FOR UPDATE", Long.class, nodeId);
+        if (locked.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "해당 학습 노드를 찾을 수 없습니다.");
+        if (!findByNodeId(nodeId).isEmpty()) return;
+        KeyHolder holder = new GeneratedKeyHolder();
+        jdbcTemplate.update(connection -> {
+            PreparedStatement statement = connection.prepareStatement(
+                    "INSERT INTO quiz_questions (node_id, question_text, explanation, difficulty, display_order) VALUES (?, ?, ?, 'MEDIUM', 0)",
+                    new String[]{"question_id"});
+            statement.setLong(1, nodeId);
+            statement.setString(2, draft.question());
+            statement.setString(3, draft.explanation());
+            return statement;
+        }, holder);
+        Number key = holder.getKey();
+        if (key == null) throw new IllegalStateException("Quiz ID was not returned");
+        for (int i = 0; i < draft.options().size(); i++) {
+            jdbcTemplate.update(
+                    "INSERT INTO quiz_options (question_id, option_text, is_correct, display_order) VALUES (?, ?, ?, ?)",
+                    key.longValue(), draft.options().get(i), i == draft.correctIndex(), i);
+        }
     }
 
     /**
