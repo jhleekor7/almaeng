@@ -1,5 +1,7 @@
 package com.almaeng.service;
 
+import com.almaeng.client.AiClient;
+import org.springframework.beans.factory.ObjectProvider;
 import com.almaeng.dto.QuizAttemptRequest;
 import com.almaeng.dto.QuizAttemptResponse;
 import com.almaeng.dto.QuizQuestionResponse;
@@ -16,12 +18,30 @@ public class QuizService {
 
     private final QuizRepository quizRepository;
 
-    public QuizService(QuizRepository quizRepository) {
+    private final ObjectProvider<AiClient> aiClientProvider;
+
+    public QuizService(QuizRepository quizRepository, ObjectProvider<AiClient> aiClientProvider) {
         this.quizRepository = quizRepository;
+        this.aiClientProvider = aiClientProvider;
     }
 
     public List<QuizQuestionResponse> getQuizzes(long nodeId) {
         validateId(nodeId, "노드");
+        List<QuizQuestionResponse> questions = quizRepository.findByNodeId(nodeId);
+        if (!questions.isEmpty()) return questions;
+        return generateMissingQuiz(nodeId);
+    }
+
+    private synchronized List<QuizQuestionResponse> generateMissingQuiz(long nodeId) {
+        List<QuizQuestionResponse> existing = quizRepository.findByNodeId(nodeId);
+        if (!existing.isEmpty()) return existing;
+        AiClient aiClient = aiClientProvider.getIfAvailable();
+        if (aiClient == null) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "퀴즈 생성을 위한 AI 설정이 필요합니다.");
+        }
+        QuizRepository.QuizNode node = quizRepository.findQuizNode(nodeId);
+        AiClient.QuizDraft draft = aiClient.generateQuiz(node.concept(), node.description());
+        quizRepository.saveGeneratedQuiz(nodeId, draft);
         return quizRepository.findByNodeId(nodeId);
     }
 

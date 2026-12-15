@@ -2,6 +2,7 @@ package com.almaeng.repository;
 
 import com.almaeng.client.AiMindmapResult;
 import com.almaeng.dto.MindmapResponse;
+import com.almaeng.dto.MindmapSummary;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -151,6 +152,31 @@ public class MindmapRepository {
                 nodes,
                 edges
         );
+    }
+
+    /** Lists completed maps in newest-first order for the app menu. */
+    public List<MindmapSummary> findAllSummaries() {
+        return jdbcTemplate.query(
+                """
+                SELECT map_id, source_text
+                FROM knowledge_maps
+                WHERE generation_status = 'COMPLETED'
+                ORDER BY created_at DESC, map_id DESC
+                """,
+                (resultSet, rowNumber) -> new MindmapSummary(
+                        resultSet.getLong("map_id"),
+                        resultSet.getString("source_text")
+                )
+        );
+    }
+
+    @Transactional
+    public void delete(long mapId) {
+        int deleted = jdbcTemplate.update(
+                "DELETE FROM knowledge_maps WHERE map_id = ?", mapId);
+        if (deleted == 0) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "해당 개념지도를 찾을 수 없습니다.");
+        }
     }
 
     private MapRow findMapRow(long mapId) {
