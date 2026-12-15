@@ -8,7 +8,9 @@ import android.graphics.PointF;
 import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.util.AttributeSet;
+import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -18,311 +20,212 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-/** Draws backend-provided concept nodes and relationships in a fixed, scrollable layout. */
+/** Draws the generated concept map as a compact, hand-drawn style mind map. */
 public class MindMapView extends View {
-    private static final String[] FALLBACK_HEADINGS = {
-            "정의", "구성 요소", "진행 과정", "주요 특징",
-            "예시", "활용", "관련 개념", "확인 질문"
-    };
-    private static final String[] FALLBACK_DETAILS = {
-            "주제를 한 문장으로", "무엇으로 이루어질까?", "어떤 순서로 될까?", "무엇이 특별할까?",
-            "주변에서 찾아보기", "어디에 쓸 수 있을까?", "함께 알아둘 말", "내 말로 설명해보기"
-    };
+    public interface OnNodeClickListener { void onNodeClick(MindmapData.Node node); }
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final RectF box = new RectF();
+    private final Map<Long, String> learningStatusOverrides = new HashMap<>();
+    private final Map<Long, PointF> centers = new LinkedHashMap<>();
+    private MindmapData data;
     private String topic = "";
-    private int depth = 5;
     private Typeface typeface;
-    private MindmapData mindmapData;
+    private OnNodeClickListener listener;
+    private float downX, downY;
+    private int touchSlop;
 
-    public MindMapView(Context context) {
-        super(context);
-        init();
-    }
-
-    public MindMapView(Context context, AttributeSet attrs) {
-        super(context, attrs);
-        init();
-    }
-
-    public MindMapView(Context context, AttributeSet attrs, int defStyleAttr) {
-        super(context, attrs, defStyleAttr);
-        init();
-    }
+    public MindMapView(Context context) { super(context); init(); }
+    public MindMapView(Context context, AttributeSet attrs) { super(context, attrs); init(); }
+    public MindMapView(Context context, AttributeSet attrs, int style) { super(context, attrs, style); init(); }
 
     private void init() {
         setLayerType(View.LAYER_TYPE_SOFTWARE, null);
+        setClickable(true);
+        touchSlop = ViewConfiguration.get(getContext()).getScaledTouchSlop();
     }
 
-    public void setTypeface(Typeface typeface) {
-        this.typeface = typeface;
-        invalidate();
-    }
-
-    /** Shows the existing sample map while the backend request is in flight. */
+    public void setOnNodeClickListener(OnNodeClickListener listener) { this.listener = listener; }
+    public void setTypeface(Typeface typeface) { this.typeface = typeface; invalidate(); }
     public void setConcept(String topic, int depth) {
         this.topic = topic == null ? "" : topic;
-        this.depth = depth == 3 || depth == 8 ? depth : 5;
-        this.mindmapData = null;
+        data = null;
+        learningStatusOverrides.clear();
         requestLayout();
         invalidate();
     }
-
     public void setMindmap(MindmapData data) {
-        this.mindmapData = data;
-        if (data != null && data.sourceText != null && !data.sourceText.isEmpty()) {
-            this.topic = data.sourceText;
-        }
+        this.data = data;
+        learningStatusOverrides.clear();
+        if (data != null && data.sourceText != null && !data.sourceText.isEmpty()) topic = data.sourceText;
         requestLayout();
         invalidate();
     }
+    public void updateLearningStatus(long nodeId, String status) {
+        if (status == null || status.isEmpty()) return;
+        learningStatusOverrides.put(nodeId, status);
+        invalidate();
+    }
 
-    @Override
-    protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
-        int width = MeasureSpec.getSize(widthMeasureSpec);
-        int cardCount = mindmapData == null
-                ? depth : Math.max(0, mindmapData.nodes.size() - 1);
-        int rows = mindmapData == null ? (depth + 1) / 2 : (cardCount + 1) / 2;
-        int desiredHeight = dp(rows == 0 ? 140 : 166 + rows * 188 + 20);
-        int height = resolveSize(desiredHeight, heightMeasureSpec);
+    @Override protected void onMeasure(int widthSpec, int heightSpec) {
+        int width = MeasureSpec.getSize(widthSpec);
+        int height = resolveSize(dp(620), heightSpec);
         setMeasuredDimension(width, height);
     }
 
-    @Override
-    protected void onDraw(Canvas canvas) {
-        super.onDraw(canvas);
-        if (mindmapData == null) {
-            drawFallbackMap(canvas);
-        } else {
-            drawBackendMap(canvas, mindmapData);
+    @Override public boolean onTouchEvent(MotionEvent event) {
+        if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+            downX = event.getX(); downY = event.getY(); return true;
         }
-    }
-
-    private void drawFallbackMap(Canvas canvas) {
-        float width = getWidth();
-        float centerX = width / 2f;
-        float cardWidth = (width - dp(48)) / 2f;
-        float cardHeight = dp(124);
-        float firstTop = dp(166);
-        float rowGap = dp(188);
-        float leftCenter = dp(16) + cardWidth / 2f;
-        float rightCenter = width - leftCenter;
-        int rows = (depth + 1) / 2;
-
-        drawFallbackConnectors(canvas, centerX, leftCenter, rightCenter,
-                firstTop, rowGap, rows);
-        drawRoot(canvas, centerX, dp(22), Math.min(width - dp(44), dp(290)),
-                dp(62), topic, "");
-        for (int i = 0; i < depth; i++) {
-            int row = i / 2;
-            int column = i % 2;
-            float left = column == 0 ? dp(16) : width - dp(16) - cardWidth;
-            drawCard(canvas, left, firstTop + row * rowGap, cardWidth, cardHeight,
-                    FALLBACK_HEADINGS[i], FALLBACK_DETAILS[i], i);
-        }
-    }
-
-    private void drawFallbackConnectors(Canvas canvas, float centerX, float leftCenter,
-                                        float rightCenter, float firstTop, float rowGap,
-                                        int rows) {
-        float rootBottom = dp(84);
-        float spineBottom = firstTop - dp(20) + (rows - 1) * rowGap;
-        setupLinePaint();
-        canvas.drawLine(centerX, rootBottom, centerX, spineBottom, paint);
-        for (int row = 0; row < rows; row++) {
-            float connectorY = firstTop - dp(20) + row * rowGap;
-            int firstIndex = row * 2;
-            boolean hasLeft = firstIndex < depth;
-            boolean hasRight = firstIndex + 1 < depth;
-            if (hasLeft && hasRight) {
-                canvas.drawLine(leftCenter, connectorY, rightCenter, connectorY, paint);
-            } else if (hasLeft) {
-                canvas.drawLine(centerX, connectorY, leftCenter, connectorY, paint);
+        if (event.getActionMasked() == MotionEvent.ACTION_UP) {
+            if (Math.abs(event.getX() - downX) <= touchSlop && Math.abs(event.getY() - downY) <= touchSlop) {
+                MindmapData.Node node = findNode(event.getX(), event.getY());
+                if (node != null && listener != null) { performClick(); listener.onNodeClick(node); }
             }
-            if (hasLeft) canvas.drawLine(leftCenter, connectorY,
-                    leftCenter, firstTop + row * rowGap, paint);
-            if (hasRight) canvas.drawLine(rightCenter, connectorY,
-                    rightCenter, firstTop + row * rowGap, paint);
+            return true;
         }
-        paint.setStyle(Paint.Style.FILL);
+        return true;
+    }
+    @Override public boolean performClick() { super.performClick(); return true; }
+
+    private MindmapData.Node findNode(float x, float y) {
+        if (data == null) return null;
+        float radius = dp(39);
+        for (MindmapData.Node node : data.nodes) {
+            PointF point = centers.get(node.id);
+            if (point != null && Math.hypot(x - point.x, y - point.y) <= radius) return node;
+        }
+        return null;
     }
 
-    private void drawBackendMap(Canvas canvas, MindmapData data) {
-        if (data.nodes.isEmpty()) return;
-        float width = getWidth();
-        float centerX = width / 2f;
-        float rootTop = dp(22);
-        float rootWidth = Math.min(width - dp(44), dp(290));
-        float rootHeight = dp(62);
-        float cardWidth = (width - dp(48)) / 2f;
-        float cardHeight = dp(124);
-        float firstTop = dp(166);
-        float rowGap = dp(188);
+    @Override protected void onDraw(Canvas canvas) {
+        super.onDraw(canvas);
+        float w = getWidth(), h = getHeight(), inset = dp(8);
+        RectF panel = new RectF(inset, inset, w - inset, h - inset);
+        paint.setStyle(Paint.Style.FILL); paint.setColor(0xBFFFFDF8);
+        paint.setShadowLayer(dp(2), 0, dp(1), 0x1A292821);
+        canvas.drawRoundRect(panel, dp(30), dp(30), paint); paint.clearShadowLayer();
+        paint.setStyle(Paint.Style.STROKE); paint.setStrokeWidth(dp(1)); paint.setColor(0xFFD9CEBB);
+        canvas.drawRoundRect(panel, dp(30), dp(30), paint); paint.setStyle(Paint.Style.FILL);
+        drawDots(canvas, panel);
+        if (data == null || data.nodes.isEmpty()) { drawEmpty(canvas, w, h); return; }
+        drawMap(canvas, w, h);
+        drawLegend(canvas, w, h);
+    }
 
-        MindmapData.Node root = findRoot(data);
+    private void drawDots(Canvas canvas, RectF panel) {
+        int save = canvas.save(); canvas.clipRect(panel);
+        paint.setColor(0x1A977D61); paint.setStyle(Paint.Style.FILL);
+        float gap = dp(8), radius = dp(0.65f);
+        for (float y = panel.top + dp(8); y < panel.bottom; y += gap)
+            for (float x = panel.left + dp(8); x < panel.right; x += gap)
+                canvas.drawCircle(x, y, radius, paint);
+        canvas.restoreToCount(save);
+    }
+
+    private void drawEmpty(Canvas canvas, float w, float h) {
+        text(dp(16), Typeface.NORMAL, 0xFF6E685E);
+        canvas.drawText(topic, w / 2f, h * .46f, paint);
+    }
+
+    private void drawMap(Canvas canvas, float w, float h) {
+        MindmapData.Node root = findRoot();
         List<MindmapData.Node> branches = new ArrayList<>();
-        for (MindmapData.Node node : data.nodes) {
-            if (node.id != root.id) branches.add(node);
-        }
-
-        Map<Long, RectF> boundsById = new LinkedHashMap<>();
-        RectF rootBounds = new RectF(centerX - rootWidth / 2f, rootTop,
-                centerX + rootWidth / 2f, rootTop + rootHeight);
-        boundsById.put(root.id, rootBounds);
-
+        for (MindmapData.Node n : data.nodes) if (n.id != root.id) branches.add(n);
+        centers.clear();
+        float centerX = w / 2f, centerY = h * .49f;
+        centers.put(root.id, new PointF(centerX, centerY));
+        float rx = Math.min(w * .34f, dp(124)), ry = h * .30f;
+        int count = Math.max(1, branches.size());
         for (int i = 0; i < branches.size(); i++) {
-            int row = i / 2;
-            int column = i % 2;
-            float left = column == 0 ? dp(16) : width - dp(16) - cardWidth;
-            float top = firstTop + row * rowGap;
-            boundsById.put(branches.get(i).id,
-                    new RectF(left, top, left + cardWidth, top + cardHeight));
+            double angle = Math.toRadians(-45 + 360.0 * i / count);
+            centers.put(branches.get(i).id, new PointF(centerX + (float)Math.cos(angle) * rx,
+                    centerY + (float)Math.sin(angle) * ry));
         }
-
-        drawBackendEdges(canvas, data.edges, boundsById);
-        drawRoot(canvas, rootBounds.centerX(), rootBounds.top, rootBounds.width(),
-                rootBounds.height(), root.conceptName, root.description);
-        for (int i = 0; i < branches.size(); i++) {
-            MindmapData.Node node = branches.get(i);
-            RectF bounds = boundsById.get(node.id);
-            drawCard(canvas, bounds.left, bounds.top, bounds.width(), bounds.height(),
-                    node.conceptName, node.description, i);
-        }
+        drawEdges(canvas, root);
+        for (MindmapData.Node node : branches) drawNode(canvas, node, false);
+        drawNode(canvas, root, true);
+        text(dp(10), Typeface.BOLD, 0xFF777064);
+        canvas.drawText("DRAG & EXPLORE", w - dp(72), dp(43), paint);
     }
 
-    private MindmapData.Node findRoot(MindmapData data) {
-        for (MindmapData.Node node : data.nodes) {
-            if (node.conceptName.equalsIgnoreCase(topic)) return node;
-        }
+    private MindmapData.Node findRoot() {
+        for (MindmapData.Node n : data.nodes) if (n.conceptName.equalsIgnoreCase(topic)) return n;
         Set<Long> targets = new HashSet<>();
-        for (MindmapData.Edge edge : data.edges) targets.add(edge.targetNodeId);
-        for (MindmapData.Node node : data.nodes) {
-            if (!targets.contains(node.id)) return node;
-        }
+        for (MindmapData.Edge e : data.edges) targets.add(e.targetNodeId);
+        for (MindmapData.Node n : data.nodes) if (!targets.contains(n.id)) return n;
         return data.nodes.get(0);
     }
 
-    private void drawBackendEdges(Canvas canvas, List<MindmapData.Edge> edges,
-                                  Map<Long, RectF> boundsById) {
-        setupLinePaint();
+    private void drawEdges(Canvas canvas, MindmapData.Node root) {
+        paint.setColor(0xFF34332D); paint.setStrokeWidth(dp(1.4f));
+        paint.setStrokeCap(Paint.Cap.ROUND); paint.setStyle(Paint.Style.STROKE);
         Path path = new Path();
-        for (MindmapData.Edge edge : edges) {
-            RectF source = boundsById.get(edge.sourceNodeId);
-            RectF target = boundsById.get(edge.targetNodeId);
-            if (source == null || target == null) continue;
-
-            PointF start = borderPoint(source, target.centerX(), target.centerY());
-            PointF end = borderPoint(target, source.centerX(), source.centerY());
-            float bend = Math.max(dp(18), Math.abs(end.y - start.y) * 0.35f);
-            path.reset();
-            path.moveTo(start.x, start.y);
-            path.cubicTo(start.x, start.y + bend, end.x, end.y - bend, end.x, end.y);
+        for (MindmapData.Edge edge : data.edges) {
+            PointF a = centers.get(edge.sourceNodeId), b = centers.get(edge.targetNodeId);
+            if (a == null || b == null) continue;
+            float radiusA = edge.sourceNodeId == root.id ? dp(43) : dp(39);
+            float radiusB = edge.targetNodeId == root.id ? dp(43) : dp(39);
+            float dx = b.x - a.x, dy = b.y - a.y, length = Math.max(1, (float)Math.hypot(dx, dy));
+            float ux = dx / length, uy = dy / length;
+            float sx = a.x + ux * radiusA, sy = a.y + uy * radiusA;
+            float ex = b.x - ux * radiusB, ey = b.y - uy * radiusB;
+            path.reset(); path.moveTo(sx, sy); path.quadTo((sx + ex) / 2f + dp(9), (sy + ey) / 2f, ex, ey);
             canvas.drawPath(path, paint);
-
-            if (!edge.relationshipLabel.isEmpty()) {
-                setupText(dp(9), Typeface.NORMAL, 0xFF6E685E);
-                float labelY = target.top - dp(5);
-                canvas.drawText(edge.relationshipLabel, target.centerX(), labelY, paint);
-                setupLinePaint();
-            }
+            float angle = (float)Math.atan2(ey - sy, ex - sx), arrow = dp(7);
+            Path head = new Path(); head.moveTo(ex, ey);
+            head.lineTo(ex - arrow * (float)Math.cos(angle - .45), ey - arrow * (float)Math.sin(angle - .45));
+            head.lineTo(ex - arrow * (float)Math.cos(angle + .45), ey - arrow * (float)Math.sin(angle + .45)); head.close();
+            paint.setStyle(Paint.Style.FILL); canvas.drawPath(head, paint); paint.setStyle(Paint.Style.STROKE);
         }
         paint.setStyle(Paint.Style.FILL);
     }
 
-    private PointF borderPoint(RectF rect, float otherX, float otherY) {
-        float dx = otherX - rect.centerX();
-        float dy = otherY - rect.centerY();
-        if (Math.abs(dx) < 0.01f && Math.abs(dy) < 0.01f) {
-            return new PointF(rect.centerX(), rect.bottom);
-        }
-        float scaleX = Math.abs(dx) < 0.01f ? Float.MAX_VALUE
-                : rect.width() / 2f / Math.abs(dx);
-        float scaleY = Math.abs(dy) < 0.01f ? Float.MAX_VALUE
-                : rect.height() / 2f / Math.abs(dy);
-        float scale = Math.min(scaleX, scaleY);
-        return new PointF(rect.centerX() + dx * scale, rect.centerY() + dy * scale);
-    }
-
-    private void setupLinePaint() {
-        paint.setColor(0xFFB985CB);
-        paint.setStrokeWidth(dp(2));
-        paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeCap(Paint.Cap.ROUND);
-        paint.setStrokeJoin(Paint.Join.ROUND);
-    }
-
-    private void drawRoot(Canvas canvas, float centerX, float top, float width, float height,
-                          String heading, String description) {
-        box.set(centerX - width / 2f, top, centerX + width / 2f, top + height);
-        paint.setColor(0xFFF9F5EC);
-        paint.setStyle(Paint.Style.FILL);
+    private void drawNode(Canvas canvas, MindmapData.Node node, boolean root) {
+        PointF p = centers.get(node.id); if (p == null) return;
+        String status = learningStatusOverrides.containsKey(node.id)
+                ? learningStatusOverrides.get(node.id) : node.learningStatus;
+        int color = root ? 0xFFB985CB : 0xFFE8E6DB;
+        if ("UNDERSTOOD".equals(status)) color = 0xFFA8CDB2;
+        else if ("NEEDS_REVIEW".equals(status)) color = 0xFFE5A39B;
+        float radius = dp(root ? 43 : 39);
+        paint.setStyle(Paint.Style.FILL); paint.setColor(color);
         paint.setShadowLayer(dp(3), 0, dp(2), 0x33292821);
-        canvas.drawRoundRect(box, dp(20), dp(20), paint);
-        paint.clearShadowLayer();
-        paint.setColor(0xFF292821);
-        paint.setStrokeWidth(dp(1));
-        paint.setStyle(Paint.Style.STROKE);
-        canvas.drawRoundRect(box, dp(20), dp(20), paint);
-        paint.setStyle(Paint.Style.FILL);
-
-        setupText(dp(16), Typeface.BOLD, 0xFF292821);
-        String rootLabel = heading == null || heading.isEmpty() ? topic : heading;
-        drawWrapped(canvas, rootLabel, centerX, top + dp(26), width - dp(28), 2, dp(19));
+        canvas.drawCircle(p.x, p.y, radius, paint); paint.clearShadowLayer();
+        text(dp(root ? 15 : 14), Typeface.NORMAL, 0xFF39372F);
+        drawWrapped(canvas, node.conceptName, p.x, p.y, dp(root ? 68 : 62), dp(17), 3);
     }
 
-    private void drawCard(Canvas canvas, float left, float top, float width, float height,
-                          String heading, String detail, int index) {
-        box.set(left, top, left + width, top + height);
-        paint.setColor(index % 2 == 0 ? 0xE6FFFDF8 : 0xDDF9F5EC);
-        paint.setStyle(Paint.Style.FILL);
-        paint.setShadowLayer(dp(2), 0, dp(2), 0x22292821);
-        canvas.drawRoundRect(box, dp(16), dp(16), paint);
-        paint.clearShadowLayer();
-        paint.setColor(0xFFB985CB);
-        paint.setStrokeWidth(dp(1.2f));
-        paint.setStyle(Paint.Style.STROKE);
-        canvas.drawRoundRect(box, dp(16), dp(16), paint);
-        paint.setStyle(Paint.Style.FILL);
-
-        paint.setColor(0xFFB985CB);
-        canvas.drawCircle(left + dp(18), top + dp(18), dp(4), paint);
-        setupText(dp(14), Typeface.BOLD, 0xFF292821);
-        drawWrapped(canvas, heading, left + width / 2f, top + dp(48), width - dp(22), 1, dp(18));
-        setupText(dp(11), Typeface.NORMAL, 0xFF6E685E);
-        drawWrapped(canvas, detail, left + width / 2f, top + dp(78), width - dp(20), 2, dp(16));
+    private void drawLegend(Canvas canvas, float w, float h) {
+        float y = h - dp(29), x = w / 2f;
+        paint.setColor(0xF7FFFDF8); paint.setStyle(Paint.Style.FILL);
+        canvas.drawRoundRect(new RectF(x - dp(105), y - dp(17), x + dp(105), y + dp(13)), dp(18), dp(18), paint);
+        legendItem(canvas, x - dp(72), y, 0xFFB985CB, "중심");
+        legendItem(canvas, x, y, 0xFFA8CDB2, "이해");
+        legendItem(canvas, x + dp(70), y, 0xFFE5A39B, "복습");
     }
-
-    private void setupText(float size, int style, int color) {
-        paint.clearShadowLayer();
-        paint.setStyle(Paint.Style.FILL);
-        paint.setColor(color);
-        paint.setTextSize(size);
+    private void legendItem(Canvas c, float x, float y, int color, String label) {
+        paint.setColor(color); c.drawCircle(x, y, dp(4), paint);
+        text(dp(10), Typeface.NORMAL, 0xFF5E594F); c.drawText(label, x + dp(18), y + dp(3), paint);
+    }
+    private void drawWrapped(Canvas c, String value, float x, float y, float maxWidth, float lineHeight, int maxLines) {
+        if (value == null) return;
+        List<String> lines = new ArrayList<>(); StringBuilder line = new StringBuilder();
+        for (int i = 0; i < value.length(); i++) {
+            String candidate = line.toString() + value.charAt(i);
+            if (paint.measureText(candidate) > maxWidth && line.length() > 0) { lines.add(line.toString()); line.setLength(0); }
+            line.append(value.charAt(i));
+        }
+        if (line.length() > 0) lines.add(line.toString());
+        int shown = Math.min(maxLines, lines.size()); float startY = y - (shown - 1) * lineHeight / 2f + dp(4);
+        for (int i = 0; i < shown; i++) {
+            String s = lines.get(i); if (i == maxLines - 1 && lines.size() > maxLines) s += "…";
+            c.drawText(s, x, startY + i * lineHeight, paint);
+        }
+    }
+    private void text(float size, int style, int color) {
+        paint.setStyle(Paint.Style.FILL); paint.setColor(color); paint.setTextSize(size);
         paint.setTypeface(typeface == null ? Typeface.DEFAULT : Typeface.create(typeface, style));
         paint.setTextAlign(Paint.Align.CENTER);
     }
-
-    private void drawWrapped(Canvas canvas, String text, float centerX, float baseline,
-                             float maxWidth, int maxLines, float lineHeight) {
-        if (text == null || text.isEmpty()) return;
-        int start = 0;
-        for (int line = 0; line < maxLines && start < text.length(); line++) {
-            int count = paint.breakText(text, start, text.length(), true, maxWidth, null);
-            if (count <= 0) break;
-            int end = start + count;
-            if (end < text.length() && line < maxLines - 1) {
-                int space = text.lastIndexOf(' ', end);
-                if (space >= start) end = space;
-            }
-            String part = text.substring(start, end).trim();
-            if (end < text.length() && line == maxLines - 1) part += "…";
-            canvas.drawText(part, centerX, baseline + line * lineHeight, paint);
-            start = Math.max(end, start + 1);
-            while (start < text.length() && text.charAt(start) == ' ') start++;
-        }
-    }
-
-    private int dp(float value) {
-        return Math.round(value * getResources().getDisplayMetrics().density);
-    }
+    private int dp(float value) { return Math.round(value * getResources().getDisplayMetrics().density); }
 }
